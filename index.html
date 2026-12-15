@@ -154,7 +154,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-11-25 17:20）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-15 10:31）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -268,6 +268,9 @@ details summary{cursor:pointer}
 
 <section id="pane-unmatched" class="hidden">
   <div class="muted small" style="margin-bottom:6px">登録対象の書類のうち、案件（D番号）に紐づけられなかったもの。顧客POは候補から選ぶか、Claudeに見積Noを読み取らせて特定します。</div>
+  <div class="row" style="margin-bottom:6px"><label class="small">顧客・ファイル名 <input id="unmQ" type="search" placeholder="例：ミツワ、PO#483692" style="width:220px"></label>
+    <label class="small">書類 <select id="unmType"><option value="">すべて</option><option>見積書</option><option>注文書</option><option>納品書</option><option>請求書</option></select></label>
+    <span class="small muted" id="unmNote"></span></div>
   <div class="tbl-wrap"><table id="tblUnm"><thead><tr>
     <th style="width:28px"></th><th>書類</th><th>理由</th><th>顧客フォルダ</th><th>ファイル</th><th>紐づけ</th>
   </tr></thead><tbody></tbody></table></div>
@@ -313,8 +316,10 @@ details summary{cursor:pointer}
 </section>
 
 <section id="pane-log" class="hidden">
-  <div class="row" style="margin-bottom:6px"><button class="small primary" id="btnLogCsv" title="表示している処理ログ（全員分）を、Excelで開けるCSVで保存します">CSVで出力</button><span class="muted small" id="logNote"></span></div>
-  <div class="tbl-wrap"><table id="tblLog"><thead><tr><th>日時</th><th>担当</th><th>書類</th><th>D番号</th><th>見積No</th><th>状態</th><th>方法</th><th>ファイル</th><th>備考</th></tr></thead><tbody></tbody></table></div>
+  <div class="row" style="margin-bottom:6px"><label class="small">D番号・見積No・顧客 <input id="logQ" type="search" placeholder="例：D9530、M13666、積水" style="width:220px"></label>
+    <label class="small">書類 <select id="logType"><option value="">すべて</option><option>見積書</option><option>注文書</option><option>納品書</option><option>請求書</option></select></label>
+    <button class="small primary" id="btnLogCsv" title="表示している処理ログ（検索で絞り込んだ行）を、Excelで開けるCSVで保存します">CSVで出力</button><span class="muted small" id="logNote"></span></div>
+  <div class="tbl-wrap"><table id="tblLog"><thead><tr><th>日時</th><th>担当</th><th>書類</th><th>D番号</th><th>見積No</th><th>顧客</th><th>状態</th><th>方法</th><th>ファイル</th><th>備考</th></tr></thead><tbody></tbody></table></div>
 </section>
 
 <div class="actionbar">
@@ -897,11 +902,13 @@ function appendLog(rows) {
   scheduleSharedSave();
 }
 /* 処理ログをExcel向けのCSV（日本語の見出し・UTF-8 BOM付き）で保存。新しい順 */
+for (const id of ['#unmQ', '#unmType']) $(id).addEventListener('input', () => renderUnm());
+for (const id of ['#logQ', '#logType']) $(id).addEventListener('input', () => renderLog());
 $('#btnLogCsv').onclick = () => {
   if (!S.log.length) { alert('処理ログがありません'); return; }
   const cols = [['logged_at', '日時'], ['user', '担当'], ['doc_type', '書類'], ['d_number', 'D番号'], ['quote_no', '見積No'], ['status', '状態'],
     ['partner', '取引先'], ['doc_date', '取引日'], ['amount', '金額'], ['file_name', 'ファイル'], ['match_method', '紐づけ方法'], ['note', '備考'], ['author', 'アカウント']];
-  const rows = [...S.log].sort((a, b) => String(b.logged_at).localeCompare(String(a.logged_at)));
+  const rows = logFiltered().sort((a, b) => String(b.logged_at).localeCompare(String(a.logged_at)));
   const lines = [cols.map(c => c[1]).join(',')].concat(rows.map(r => cols.map(([k]) => csvCell(r[k])).join(',')));
   const d = new Date(), p = n => String(n).padStart(2, '0');
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n') + '\r\n'], { type: 'text/csv' })),
@@ -1344,7 +1351,18 @@ function render() {
   $('#cntList').textContent = visibleCases.length;
   // 未紐づけ
   $('#cntUnm').textContent = unm.length;
-  $('#tblUnm tbody').innerHTML = unm.map(d => {
+  renderUnm(unm);
+  renderRest();
+  renderLog();
+  updateSel();
+}
+/* 未紐づけ：顧客（フォルダ名・あいまい一致）かファイル名で絞り込む */
+function renderUnm(unm = S.unmList || []) {
+  S.unmList = unm;
+  const q = $('#unmQ').value.trim(), t = $('#unmType').value, qn = nfkc(q).toLowerCase();
+  const list = unm.filter(d => (!t || d.type === t) && (!q || custScore(q, d.customer) >= CUST_MIN || nfkc(d.name).toLowerCase().includes(qn)));
+  $('#unmNote').textContent = (q || t) ? `${list.length} / ${unm.length} 件` : '';
+  $('#tblUnm tbody').innerHTML = list.map(d => {
     const isPo = d.type === '注文書';
     const cands = isPo ? poCandidates(d) : [];
     return `<tr data-id="${esc(d.key)}"><td>${d.hasPdf && isPo ? `<input type="checkbox" class="selDoc" ${S.selected.has(d.key) ? 'checked' : ''}>` : ''}</td>
@@ -1352,16 +1370,30 @@ function render() {
       <td class="small"><a href="#" class="openFile">${esc(d.name)}</a></td>
       <td>${isPo ? `<select class="candSel"><option value="">候補 ${cands.length}件から選択…</option>${cands.map(c => `<option value="${c.d}">${c.d} ${esc(c.row[CONFIG.db30.deliveryDate])} ${fmtYen(c.row[CONFIG.db30.amount])}円 ${esc((c.row[CONFIG.db30.item] || '').slice(0, 30))}</option>`).join('')}</select> <button class="small assignPo">紐づけ</button>` : '<span class="muted small">ファイル名を修正して再読込</span>'}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">ありません</td></tr>';
+}
+function renderRest() {
   // 対象外
   $('#cntEx').textContent = S.excluded.length;
   const exc = {}; for (const e of S.excluded) exc[e.reason] = (exc[e.reason] || 0) + 1;
   $('#exSummary').innerHTML = Object.entries(exc).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip"><span class="badge b-対象外">${esc(k)}</span><span class="n">${v}</span></span>`).join('');
   $('#tblEx tbody').innerHTML = S.excluded.slice(0, 800).map(e => `<tr><td class="small">${esc(e.reason)}</td><td>${e.year ?? ''}</td><td>${esc(e.customer)}</td><td>${esc(e.sub)}</td><td class="small">${esc(e.name)}</td></tr>`).join('');
-  // ログ
+}
+/* 処理ログ：D番号・見積No・顧客（案件の得意先名・あいまい一致）・ファイル名で絞り込む */
+function logCust(r) { return S.cases.get(r.d_number)?.row[CONFIG.db30.customer] || ''; }
+function logFiltered() {
+  const q = $('#logQ').value.trim(), t = $('#logType').value, qn = nfkc(q).toLowerCase();
+  return S.log.filter(r => {
+    if (t && r.doc_type !== t) return false;
+    if (!q) return true;
+    if ([r.d_number, r.quote_no, r.file_name].some(v => nfkc(v || '').toLowerCase().includes(qn))) return true;
+    return custScore(q, logCust(r)) >= CUST_MIN;
+  });
+}
+function renderLog() {
   $('#cntLog').textContent = S.log.length;
-  $('#logNote').textContent = `${S.log.length}行（同じファイルは最新の行を採用）`;
-  $('#tblLog tbody').innerHTML = [...S.log].reverse().slice(0, 500).map(r => `<tr><td class="small">${esc(r.logged_at)}</td><td>${esc(r.user)}</td><td>${esc(r.doc_type)}</td><td>${esc(r.d_number)}</td><td>${esc(r.quote_no)}</td><td><span class="badge b-${normStatus(r.status)}">${esc(r.status)}</span></td><td>${esc(r.match_method)}</td><td class="small">${esc(r.file_name)}</td><td class="small">${esc(r.note)}</td></tr>`).join('');
-  updateSel();
+  const list = logFiltered(), filtered = $('#logQ').value.trim() || $('#logType').value;
+  $('#logNote').textContent = (filtered ? `${list.length} / ${S.log.length}行` : `${S.log.length}行`) + '（同じファイルは最新の行を採用）' + (list.length > 500 ? '。表示は新しい500行まで' : '');
+  $('#tblLog tbody').innerHTML = [...list].reverse().slice(0, 500).map(r => `<tr><td class="small">${esc(r.logged_at)}</td><td>${esc(r.user)}</td><td>${esc(r.doc_type)}</td><td>${esc(r.d_number)}</td><td>${esc(r.quote_no)}</td><td class="small">${esc(logCust(r))}</td><td><span class="badge b-${normStatus(r.status)}">${esc(r.status)}</span></td><td>${esc(r.match_method)}</td><td class="small">${esc(r.file_name)}</td><td class="small">${esc(r.note)}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">ありません</td></tr>';
 }
 function poCandidates(doc) {
   const norm = s => String(s || '').replace(/株式会社|（株）|\(株\)|\s/g, '');
