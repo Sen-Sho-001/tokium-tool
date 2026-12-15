@@ -154,7 +154,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-15 10:31）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-15 10:59）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -566,7 +566,7 @@ function tkRef(d, t) {
 }
 /* サイボウズのリンク欄（見積書＝DB24のView欄、注文書＝DB30のPO欄）。TOKIUMに登録したらTOKIUMのURLに書き換える運用 */
 function cyLink(c, t) {
-  if (t === '注文書') return { raw: (c.row[CONFIG.db30.po] || '').trim(), where: 'DB30（仕入販売管理）のPO欄', q: c.d, url: CONFIG.cybozuSearchUrl };
+  if (t === '注文書') return { raw: (c.row[CONFIG.db30.po] || '').trim(), where: 'DB30（仕入販売管理）のPO欄', q: c.d, url: CONFIG.cybozuSearchUrl, c, kind: t };
   // 請求書：仕入販売管理の「納品書・請求書」欄。最初は空欄で、TOKIUMに請求書を登録したら「TOKIUMのURL,SharePointのファイル名」を書く
   // 請求書が不要の案件（請求書は無く納品書だけ）は、この欄に納品書を書く。請求書が必要なら請求書を待つ（両方あるときは請求書）
   if (t === '請求書' || t === '納品書') {
@@ -585,13 +585,19 @@ function cyStale(c, t) {
   const tk = tkList(c.d, t); if (!tk.length) return null;
   // ツールで書き換え済み（処理ログに記録あり）で、DB30・DB24がまだ書き換え前のもの → 書き換え済みとして扱う（次のDB30更新で正式に反映される）
   const cw = S.cyWritten?.get(`${c.d}|${t}`), nm = l.raw.split(',').slice(1).join(',').trim();
-  if (cw && (normName(cw.file_name) === normName(nm) || (t === '請求書' || t === '納品書') && !l.raw)) return null;
+  if (cw && (normName(cw.file_name) === normName(nm) || !l.raw)) return null;
   return { ...l, tk, state: !l.raw ? '空欄' : /^https?:/.test(l.raw) ? 'SharePointのまま' : 'URL以外' };
 }
 const CY_STALE = 'サイボウズ未更新';
 /* サイボウズのリンク欄に書く値：「TOKIUMのURL,ファイル名」（ファイル名は今の欄のものを引き継ぐ） */
 /* 納品書・請求書欄の表示名：紐づいているSharePointのPDF（請求書／納品書）のうち、いちばん新しいもののファイル名（.pdf を除く） */
-const invFileName = (c, t = '請求書') => ([...(c?.docs[t] || [])].filter(d => d.hasPdf).sort(newestFirst)[0]?.name || '').replace(/\.pdf$/i, '');
+/* 空欄のリンク欄に書く表示名：紐づいているSharePointのファイル名（新しい順）。無ければ処理ログでTOKIUMに登録したファイル名。
+   注文書はさらに、PO欄の記入の候補（同じ顧客・金額一致）が1件だけならそのファイル名 */
+const poOnlyCand = c => { const k = poFileCandidates(c); return k.length === 1 ? k[0].d.name : ''; };
+const invFileName = (c, t = '請求書') => ([...(c?.docs[t] || [])].filter(d => d.hasPdf).sort(newestFirst)[0]?.name
+  || (t === '注文書' && c ? poOnlyCand(c) : '')
+  || [...S.log].filter(r => (r.d_number || '').toUpperCase().includes(c?.d) && r.doc_type === t && r.file_name && /登録済|既存|確定/.test(r.status || '')).sort((a, b) => a.logged_at < b.logged_at ? 1 : -1)[0]?.file_name
+  || '').replace(/\.pdf$/i, '');
 function cyValue(s) {
   const nm = s.raw.split(',').slice(1).join(',').trim() || (s.c && !s.raw ? invFileName(s.c, s.kind) : '') || s.raw.split('/').pop().split('?')[0] || '';
   return tkUrl(s.tk[0]) + (nm ? ',' + nm : '');
@@ -604,6 +610,10 @@ function cyNoAuto(c, t, s) {
     if (s.state !== '空欄') return `納品書・請求書欄が${s.state}のため手作業`;
     if (s.tk.length !== 1) return `TOKIUMに${t}が${s.tk.length}件あるため手作業`;
     return invFileName(c, t) ? '' : `SharePointの${t}ファイルが見つからないため手作業`;
+  }
+  if (t === '注文書' && s.state === '空欄') {  // PO欄が空欄でTOKIUMに注文書がある → TOKIUMのURLと注文書のファイル名を書く
+    if (s.tk.length !== 1) return `TOKIUMに注文書が${s.tk.length}件あるため手作業`;
+    return invFileName(c, t) ? '' : '注文書のファイル名が分からないため手作業';
   }
   if (s.state !== 'SharePointのまま') return `リンク欄が${s.state}のため手作業`;
   if (s.tk.length !== 1) return `TOKIUMに${s.tk.length}件あるため手作業`;
@@ -741,13 +751,14 @@ async function poFill(c, doc, msgId = '#poFillMsg') {
   try { if (!(await fetch(L + '/status', { signal: AbortSignal.timeout(2000) })).ok) throw 0; }
   catch { msg('✗ 書き込みは管理者PCでツールを開いたときだけ使えます'); return; }
   try {
-    const item = { d: c.d, did: 30, q: c.d, key: 'pofill|' + c.d, old_url: '', old_name: '', new_url: doc.webUrl, new_name: name };
+    const tk = tkList(c.d, '注文書'), url = tk.length === 1 ? tkUrl(tk[0]) : doc.webUrl;  // TOKIUMに登録済みならTOKIUMのURL
+    const item = { d: c.d, did: 30, q: c.d, key: 'pofill|' + c.d, old_url: '', old_name: '', new_url: url, new_name: name };
     let st = await (await fetch(L + '/linkupdate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [item] }) })).json();
     if (st.state === 'busy' || st.error) { msg('✗ ' + (st.message || st.error)); return; }
     while (st.state === 'running') { await sleep(3000); st = await (await fetch(L + '/linkstatus')).json(); msg('⏳ ' + st.message); }
     const res = (st.results || [])[0];
     if (!res || !res.ok) { msg('✗ ' + (res?.message || st.message)); return; }
-    c.row[CONFIG.db30.po] = doc.webUrl + ',' + name;  // DB30を取り直すまでの表示用
+    c.row[CONFIG.db30.po] = url + ',' + name;  // DB30を取り直すまでの表示用
     appendLog([{ doc_type: '注文書', d_number: c.d, file_name: doc.name, drive_item_id: doc.id, match_method: 'manual', partner: c.row[CONFIG.db30.customer], status: '', note: '空欄だったPO欄にこの注文書を記入したため紐づけ' }]);
     await cySyncLog(); rebuild();
     msg(`✓ ${c.d} のPO欄に書き込みました（${res.message}）`);
