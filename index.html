@@ -154,7 +154,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-15 10:59）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-22 17:40）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -951,6 +951,16 @@ function poNoKeys(name) {
   }
   return [...keys];
 }
+/* 年フォルダから下の場所（2026年_経理(相手方受領)/顧客/注文書/ファイル名）を比較用にそろえる。年フォルダが無ければ空 */
+function relKey(rel) {
+  const seg = String(rel || '').normalize('NFC').split('/'), i = seg.findIndex(x => CONFIG.yearFolderRe.test(x));
+  return i < 0 ? '' : seg.slice(i).join('/').toLowerCase();
+}
+/* PO欄の値（URL,表示名）が直リンクなら、その場所。共有リンク（/:b:/s/…）などは空 */
+function directLinkKey(po) {
+  const m = String(po || '').match(/^https:\/\/[^/]*sharepoint\.com(\/sites\/[^,?#]+)/i); if (!m) return '';
+  try { return relKey(decodeURIComponent(m[1])); } catch { return ''; }
+}
 function rebuild() {
   const C = CONFIG.db30, minY = Math.min(...CONFIG.targetYears), maxY = Math.max(...CONFIG.targetYears);
   S.cases.clear(); S.quoteIndex.clear();
@@ -998,7 +1008,9 @@ function rebuild() {
   };
   // 共有リンク(→ファイルID) 経由で顧客POを特定
   const poIdToD = new Map();
-  for (const [url, ds] of poLinkToD) { const id = S.shareMap[url]; if (id) poIdToD.set(id, [...new Set([...(poIdToD.get(id) || []), ...ds])]); }
+  // 直リンク（…/Shared Documents/本社/2026年_経理(相手方受領)/顧客/注文書/ファイル名）は、URLの場所で書類一覧と照合する（SharePointへの問い合わせ不要）
+  const relToId = new Map(); for (const f of S.rawFiles.values()) { const k = relKey(f.rel); if (k) relToId.set(k, f.id); }
+  for (const [url, ds] of poLinkToD) { const id = relToId.get(directLinkKey(url)) || S.shareMap[url]; if (id) poIdToD.set(id, [...new Set([...(poIdToD.get(id) || []), ...ds])]); }
 
   // 処理ログ：drive_item_id ごとの最新行（状態用）と、D番号が入った最新行（PO紐づけ用）
   // 状態は「ファイル×D番号」単位。キー＝drive_item_id|D番号（D番号なしの行は drive_item_id 単独）。ファイル名でも引けるようにする
@@ -2376,8 +2388,8 @@ function addSharedFile(it) {
 async function graphResolveShares() {
   let cache = {}; try { cache = JSON.parse(lsGet('tokium_share_cache') || '{}'); } catch {}
   const urls = [...new Set([...S.cases.values()].map(c => (c.row[CONFIG.db30.po] || '').trim()).filter(u => /^https:\/\/[^/]*sharepoint\.com\//.test(u)))];
-  // 解決できなかったリンクは '!時刻' で覚え、6時間たったらもう一度試す（貼った直後で権限が付く前などに一度失敗しても、ずっと未検出にしない）
-  const todo = urls.filter(u => !(u in cache) || /^!?$/.test(cache[u]) || cache[u][0] === '!' && Date.now() - +cache[u].slice(1) > 6 * 3600e3);
+  // 解決できなかったリンクは '!時刻' で覚え、10分たったらもう一度試す（貼った直後で権限が付く前などに一度失敗しても、ずっと未検出にしない）
+  const todo = urls.filter(u => !(u in cache) || /^!?$/.test(cache[u]) || cache[u][0] === '!' && Date.now() - +cache[u].slice(1) > 10 * 60e3);
   const ok = id => id && id[0] !== '!';
   // 解決済みでも、リンク先のファイルが書類一覧に無いもの（一覧を取った後にアップロード・DB30に貼られたPO）はもう一度取りに行き、一覧に加える。
   // 一覧に加えられない（対象外フォルダなど）ものは、このページを開いている間は再確認しない
