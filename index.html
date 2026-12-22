@@ -154,7 +154,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-22 17:40）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-22 18:02）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -2397,7 +2397,8 @@ async function graphResolveShares() {
   const missing = urls.filter(u => ok(cache[u]) && !S.rawFiles.has(cache[u]) && !fetched.has(u));
   const ask = [...todo, ...missing];
   if (ask.length) {
-    const enc = u => 'u!' + btoa(unescape(encodeURIComponent(u))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    // PO欄は「URL,表示名」なので、URLの部分だけを渡す（?e=… が付かないリンクに表示名まで付けて渡すと404になる）
+    const enc = u => 'u!' + btoa(unescape(encodeURIComponent(u.split(',')[0].trim()))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
     const res = await gBatch(ask.map(u => ({ url: `/shares/${enc(u)}/driveItem?$select=id,name,file,webUrl,parentReference,lastModifiedDateTime`, ctx: u })),
       (n, t) => $('#gsProg').textContent = `顧客POの共有リンクを解決中… ${n}/${t}`);
     for (const r of res) {
