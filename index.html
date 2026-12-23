@@ -154,7 +154,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-22 18:02）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-23 13:45）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -961,13 +961,21 @@ function directLinkKey(po) {
   const m = String(po || '').match(/^https:\/\/[^/]*sharepoint\.com(\/sites\/[^,?#]+)/i); if (!m) return '';
   try { return relKey(decodeURIComponent(m[1])); } catch { return ''; }
 }
+/* 案件の年。納品日（無ければ検収日）の年。どちらも空欄＝納品日が未定の案件は、PO欄のファイル名の日付の年、それも無ければ今年とする。
+   売上金額が0の空欄はキャンセル済みなので 0（＝対象外）を返す */
+function caseYear(r) {
+  const C = CONFIG.db30, y = +(r[C.deliveryDate] || r[C.salesDate] || '').slice(0, 4); if (y) return y;
+  if (!+String(r[C.amount] || '').replace(/[^\d]/g, '')) return 0;
+  const m = (r[C.po] || '').split(',').slice(1).join(',').trim().match(/^(20\d{2})\d{4}_/);
+  return m ? +m[1] : new Date().getFullYear();
+}
 function rebuild() {
   const C = CONFIG.db30, minY = Math.min(...CONFIG.targetYears), maxY = Math.max(...CONFIG.targetYears);
   S.cases.clear(); S.quoteIndex.clear();
   const poLinkToD = new Map(), poNameToD = new Map(), poKeyToD = new Map();
   for (const r of S.db30Rows) {
     const d = (r[C.d] || '').toUpperCase(); if (!/^D\d+$/.test(d)) continue;
-    const y = +(r[C.deliveryDate] || r[C.salesDate] || '').slice(0, 4);
+    const y = caseYear(r);
     if (!(y >= minY && y <= maxY)) continue;
     const c = { d, row: r, year: y, docs: Object.fromEntries(DOC_TYPES.map(t => [t, []])),
       tokiumLink: CONFIG.useDb30TokiumLink && CONFIG.tokiumLinkRe.test(r[C.invoiceLink] || '') && db30LinkCounts(r[C.invoiceLink], /^請求書/),
@@ -1270,7 +1278,7 @@ const ymd = s => String(s || '').replace(/\/(\d)(?!\d)/g, '/0$1');
 const todayYmd = (() => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}`; })();
 function docCell(c, t) {
   const ds = c.docs[t]; let st = cellStatus(c, t);
-  if (st === 'なし' && (t === '納品書' || t === '請求書') && ymd(c.row[CONFIG.db30.deliveryDate]) > todayYmd) st = '納品前';
+  if (st === 'なし' && (t === '納品書' || t === '請求書') && (ymd(c.row[CONFIG.db30.deliveryDate]) > todayYmd || !c.row[CONFIG.db30.deliveryDate] && !c.row[CONFIG.db30.salesDate])) st = '納品前';
   const shared = [...new Set(ds.flatMap(d => d.sharedWith || []))];
   const alt = ds.filter(isAltVersion).length;
   const sub = [ds.length > 1 ? `${ds.length}件${alt ? `（別版${alt}）` : ''}` : '', shared.length ? `共用 ${shared.join(',')}` : ''].filter(Boolean).join(' ');
@@ -1367,7 +1375,7 @@ function render() {
       <td><a href="#" class="openCase">${c.d}</a><div class="small muted">${esc(r[C.quote])}</div></td>
       <td class="cp" title="${esc(r[C.customer] + ' ／ ' + r[C.item])}"><div>${esc(r[C.customer])}</div><div class="small muted">${esc(r[C.item])}</div></td>
       <td class="num">${fmtYen(r[C.amount])}</td>${amountCell(c, '見積書')}${amountCell(c, '注文書')}
-      <td>${esc(r[C.deliveryDate])}<div class="small muted">${esc(r[C.user])}</div></td>
+      <td>${esc(r[C.deliveryDate]) || (r[C.salesDate] ? '' : '<span class="muted" title="仕入販売管理の納品日が空欄です">未定</span>')}<div class="small muted">${esc(r[C.user])}</div></td>
       ${DOC_TYPES.map(t => docCell(c, t)).join('')}</tr>`;
   }).join('');
   $('#listNote').textContent = visibleCases.length > LIMIT ? `表示 ${LIMIT} / ${visibleCases.length} 件（条件で絞り込んでください）` : `${visibleCases.length} 件`;
@@ -2277,7 +2285,7 @@ async function idbSet(k, v) { try { const db = await idb(); await new Promise(ok
 async function saveSnapshot() {
   const C = CONFIG.db30, cols = [...new Set(Object.values(C))];
   const minY = Math.min(...CONFIG.targetYears);
-  const rows = S.db30Rows.filter(r => /^D\d+$/i.test(r[C.d] || '') && +((r[C.deliveryDate] || r[C.salesDate] || '').slice(0, 4)) >= minY).map(r => cols.map(c => r[c] ?? ''));
+  const rows = S.db30Rows.filter(r => /^D\d+$/i.test(r[C.d] || '') && caseYear(r) >= minY).map(r => cols.map(c => r[c] ?? ''));
   const reSrc = a => a.map(x => ({ ...x, customer: x.customer?.source, folder: x.folder?.source }));
   await idbSet('snapshot', { v: 1, savedAt: new Date().toISOString(), account: G.account?.username || '',
     db30: { name: S.db30Name, ver: S.db30Ver || '', cols, rows },
