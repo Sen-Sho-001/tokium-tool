@@ -11,7 +11,8 @@
 window.__msalPopup = !!(window.opener && window.opener !== window && /[#&?](code|error)=/.test(location.hash + location.search));
 if (window.__msalPopup) document.documentElement.classList.add('msal-popup');
 </script>
-<style>html.msal-popup body > *{display:none!important}html.msal-popup body::before{content:'サインイン処理中です。このウィンドウは自動で閉じます。';display:block;padding:24px;font:14px sans-serif;color:#333}</style>
+<style>html.msal-popup body > *{display:none!important}html.msal-popup body::before{content:'サインイン処理中です。このウィンドウは自動で閉じます。';display:block;padding:24px;font:14px sans-serif;color:#333}.fold { text-decoration:none; font-size:12px; } .fold:hover { text-decoration:underline; }
+</style>
 
 <style>
 :root{
@@ -154,7 +155,7 @@ details summary{cursor:pointer}
 </head>
 <body>
 <header>
-  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-23 13:45）</span>
+  <h1>TOKIUM登録状況管理</h1><span class="ver" title="この版を作った日時。Ctrl+F5 で開き直すと最新になります">MVP v0.2（GitHub版 2026-12-24 08:55）</span>
   <span class="mode" id="modeLbl">SharePoint：未接続</span>
 </header>
 <main>
@@ -549,6 +550,29 @@ function folderMatchesCustomer(folder, customer) {
   const a = custKey(folder), b = custKey(customer);
   if (a && b && (a.includes(b) || b.includes(a))) return true;
   return CONFIG.folderAliases.some(x => x.folder.test(folder) && x.customer.test(customer));
+}
+/* 書類フォルダ（SharePoint）の場所。書類一覧を読むときに、年・顧客・サブフォルダのURLも覚えておく */
+function setFolders(list) { S.folders = list || []; S.folderCache = new Map(); }
+/* 案件c・書類tのフォルダを、近い順に返す。注文書＝相手方受領、ほか＝自社発行。
+   年：見積書・注文書はPO欄のファイル名の年→納品日の年→その前年、納品書・請求書は納品日の年→その前年
+   書類のフォルダが無ければ顧客フォルダ、それも無ければ年のフォルダ */
+function docFolders(c, t) {
+  if (!S.folders?.length) return [];
+  const cu = c.row[CONFIG.db30.customer] || '', kind = t === '注文書' ? 'po' : 'own';
+  let mine = S.folderCache.get(cu);
+  if (!mine) {
+    const same = f => custKey(f.customer) === custKey(cu) ? 0 : 1;
+    mine = cu ? S.folders.filter(f => f.customer && folderMatchesCustomer(f.customer, cu)).sort((a, b) => same(a) - same(b)) : [];
+    S.folderCache.set(cu, mine);
+  }
+  const po = +((c.row[CONFIG.db30.po] || '').split(',').slice(1).join(',').trim().match(/^(20\d{2})\d{4}/) || [])[1] || 0;
+  const years = [...new Set([...(t === '見積書' || t === '注文書' ? [po] : []), c.year, c.year - 1].filter(Boolean))];
+  const isT = f => f.sub && (kind === 'po' ? CONFIG.receivedPoSubRe.test(f.sub) : CONFIG.folderRules.find(r => r.re.test(f.sub))?.type === t || f.sub.includes(t) && !/控え/.test(f.sub));
+  const by = (list, test) => years.flatMap(y => list.filter(f => f.year === y && f.kind === kind && test(f)).sort((a, b) => b.sub.includes(t) - a.sub.includes(t)));
+  for (const [list, test, level] of [[mine, isT, '書類'], [mine, f => !f.sub, '顧客'], [S.folders, f => !f.customer, '年']]) {
+    const hit = by(list, test); if (hit.length) return hit.map(f => ({ ...f, level }));
+  }
+  return [];
 }
 /* 案件dの書類種別tについて、TOKIUMの登録を返す（●相手の書類は顧客のものだけ） */
 function tkList(d, t) {
@@ -1291,6 +1315,8 @@ function docCell(c, t) {
   const linkKind = t === '請求書' ? c.invKind : t === '注文書' ? c.poKind : '';
   const linkNote = linkKind && !(t === '請求書' ? /^請求書/ : /^注文書/).test(linkKind) ? `DB30欄のURLは${linkKind.replace(/\(.*\)$/, '')}`
     : ((t === '請求書' && c.invNotInCsv) || (t === '注文書' && c.poNotInCsv)) && st !== 'TOKIUM記録あり' ? 'DB30のURLがCSVに無い' : '';
+  const fo = docFolders(c, t)[0];
+  const foldIcon = fo ? ` <a class="fold" href="${esc(fo.webUrl)}" target="_blank" rel="noopener" title="${esc(`SharePointの${fo.level === '書類' ? t : fo.level}フォルダを開く：${fo.rel}`)}">📁</a>` : '';
   const nrNote = st === '不要' ? notRequiredBy(c, t) : '';
   const revNote = st === '要確認' && tkRef(c.d, t).length && !tkList(c.d, t).length && !(t === '請求書' && c.tokiumLink);
   const tip = t === '注文書' && (c.poState === 'empty' || c.poState === 'other') ? `（DB30のPO欄：${c.poState === 'empty' ? '空欄' : c.row[CONFIG.db30.po]}）` : '';
@@ -1316,7 +1342,7 @@ function docCell(c, t) {
     + (pf ? `<div class="small cyPick" title="${esc(pf.note)}（${esc(pf.user || '')}）">PO欄記入済 ${esc(mmdd(pf))}</div>` : '')
     + (pc ? `<div class="small cyPick" title="仕入販売管理のPO欄が空欄で、顧客フォルダに候補の注文書があります（「サイボウズ更新」タブで確認して書き込み）">PO欄空・候補${pc}件</div>` : '');
   const cellPick = selDocs.length ? `<div><label class="cellPick" title="${pk.length < selDocs.length ? `ファイルが${selDocs.length}件あるので、日付がいちばん新しい「${esc(pk[0].name)}」を登録対象に入れます（ほかを選ぶときは詳細から）` : 'この書類をClaudeへの登録対象に入れる'}"><input type="checkbox" class="selCell" data-t="${t}" ${pk.every(d => S.selected.has(d.key)) ? 'checked' : ''}>登録する</label></div>` : '';
-  return `<td class="doc${picked ? ' picked' : ''}" data-t="${t}" title="${esc(t + '：' + st + tip + (shared.length ? `（同じファイルを ${shared.join(',')} でも使用）` : ''))}"><span class="mk s-${st}">${MARK[st] || st}</span>${st === '登録済（Claude）' ? `<div class="sub" title="Claude in Chromeで登録">登録者：${esc(claudeUser())}</div>` : ''}${sub ? `<div class="sub">${esc(sub)}</div>` : ''}${fileNote ? (fileNote[0] === 'ファイル未検出' ? `<div class="sub warn"><a href="#" class="pickFile" data-t="${t}" title="ファイル名の番号違いなどで見つからないとき、ファイルを指定して紐づけます">ファイル未検出 ▸ 指定</a></div>` : `<div class="sub ${fileNote[1]}">${fileNote[0]}</div>`) : ''}${poNote ? `<div class="sub warn">${esc(poNote)}</div>` : ''}${linkNote ? `<div class="sub warn">${esc(linkNote)}</div>` : ''}${nrNote === 'Kintone' ? '<div class="sub" title="Kintoneの送付資料にチェックなし">Kintone</div>' : ''}${revNote ? `<div class="sub warn">反対種別で登録あり</div><div class="sub ${ds.some(d => d.hasPdf) ? 'ok' : 'warn'}">${ds.some(d => d.hasPdf) ? 'ファイルあり' : 'ファイル未検出'}</div>` : ''}${amNote}${cyNote}${cellPick}${cyPick}${cyMark}${ds.filter(d => S.selected.has(d.key)).length > 1 ? `<div class="sub" style="color:#c0003c;font-weight:600" title="同じ書類で2件以上選んでいます。詳細を開いて、使わない方のチェックを外してください">⚠ ${ds.filter(d => S.selected.has(d.key)).length}件選択中</div>` : ''}</td>`;
+  return `<td class="doc${picked ? ' picked' : ''}" data-t="${t}" title="${esc(t + '：' + st + tip + (shared.length ? `（同じファイルを ${shared.join(',')} でも使用）` : ''))}"><span class="mk s-${st}">${MARK[st] || st}</span>${foldIcon}${st === '登録済（Claude）' ? `<div class="sub" title="Claude in Chromeで登録">登録者：${esc(claudeUser())}</div>` : ''}${sub ? `<div class="sub">${esc(sub)}</div>` : ''}${fileNote ? (fileNote[0] === 'ファイル未検出' ? `<div class="sub warn"><a href="#" class="pickFile" data-t="${t}" title="ファイル名の番号違いなどで見つからないとき、ファイルを指定して紐づけます">ファイル未検出 ▸ 指定</a></div>` : `<div class="sub ${fileNote[1]}">${fileNote[0]}</div>`) : ''}${poNote ? `<div class="sub warn">${esc(poNote)}</div>` : ''}${linkNote ? `<div class="sub warn">${esc(linkNote)}</div>` : ''}${nrNote === 'Kintone' ? '<div class="sub" title="Kintoneの送付資料にチェックなし">Kintone</div>' : ''}${revNote ? `<div class="sub warn">反対種別で登録あり</div><div class="sub ${ds.some(d => d.hasPdf) ? 'ok' : 'warn'}">${ds.some(d => d.hasPdf) ? 'ファイルあり' : 'ファイル未検出'}</div>` : ''}${amNote}${cyNote}${cellPick}${cyPick}${cyMark}${ds.filter(d => S.selected.has(d.key)).length > 1 ? `<div class="sub" style="color:#c0003c;font-weight:600" title="同じ書類で2件以上選んでいます。詳細を開いて、使わない方のチェックを外してください">⚠ ${ds.filter(d => S.selected.has(d.key)).length}件選択中</div>` : ''}</td>`;
 }
 function updateLoadSummary() {
   const parts = [];
@@ -1480,6 +1506,7 @@ function showTab(name) {
 const docsOfCase = (c, types = $('#flType').value ? [$('#flType').value] : DOC_TYPES) => types.flatMap(t => pickDocs(c, t));
 $('#tblCases').onclick = e => {
   const tr = e.target.closest('tr[data-d]'); if (!tr) return;
+  if (e.target.closest('.fold')) return;  // フォルダを開くだけ（詳細画面は開かない）
   const c = S.cases.get(tr.dataset.d);
   if (e.target.classList.contains('selCase')) { for (const d of docsOfCase(c, DOC_TYPES)) e.target.checked ? S.selected.add(d.key) : S.selected.delete(d.key); render(); return; }
   // セル内の「登録する」チェック：その書類だけを選ぶ／外す（詳細画面は開かない）
@@ -1646,7 +1673,7 @@ function openDrawer(c) {
   <h3>TOKIUMの登録</h3>${tkRows}
   <div class="row" style="margin-top:6px"><button class="small primary" id="btnTkSearch" data-q="${esc(c.d)}">TOKIUMで ${esc(c.d)} を検索</button>${CONFIG.kintoneSearchUrl ? `<a class="btn small" href="${esc(CONFIG.kintoneSearchUrl.replace('{q}', encodeURIComponent(c.d)))}" target="_blank" rel="noopener">Kintoneで ${esc(c.d)} を検索</a>` : ''}${CONFIG.cybozuSearchUrl ? `<a class="btn small" href="${esc(CONFIG.cybozuSearchUrl.replace('{q}', encodeURIComponent(c.d)))}" target="_blank" rel="noopener">サイボウズ(仕入販売管理)で ${esc(c.d)} を検索</a>` : ''}${(m => CONFIG.cybozuDb24SearchUrl && m ? `<a class="btn small" href="${esc(CONFIG.cybozuDb24SearchUrl.replace('{q}', encodeURIComponent(m)))}" target="_blank" rel="noopener">サイボウズ(見積管理)で ${esc(m)} を検索</a>` : '')(quoteKey(r[C.quote]))}<span class="small muted" id="tkSearchMsg"></span></div>
   <h3 style="margin-top:14px">SharePointの書類ファイル</h3>`
-  + DOC_TYPES.map(t => `<div class="small" style="font-weight:600;margin-top:6px">${t}</div>` + (c.docs[t].length ? c.docs[t].map(d => docItem(d)).join('') : '<div class="muted small">ファイルなし</div>')).join('');
+  + DOC_TYPES.map(t => `<div class="small" style="font-weight:600;margin-top:6px">${t}${docFolders(c, t).slice(0, 4).map(f => `　<a class="fold" style="font-weight:400" href="${esc(f.webUrl)}" target="_blank" rel="noopener" title="SharePointでこのフォルダを開く">📁 ${esc(f.rel)}</a>`).join('')}</div>` + (c.docs[t].length ? c.docs[t].map(d => docItem(d)).join('') : '<div class="muted small">ファイルなし</div>')).join('');
   $('#drawer').classList.add('open');
 }
 function docItem(d) {
@@ -2289,7 +2316,7 @@ async function saveSnapshot() {
   const reSrc = a => a.map(x => ({ ...x, customer: x.customer?.source, folder: x.folder?.source }));
   await idbSet('snapshot', { v: 1, savedAt: new Date().toISOString(), account: G.account?.username || '',
     db30: { name: S.db30Name, ver: S.db30Ver || '', cols, rows },
-    files: [...S.rawFiles.values()].map(f => ({ ...f, file: null })),
+    files: [...S.rawFiles.values()].map(f => ({ ...f, file: null })), folders: S.folders || [],
     rules: { notRequired: reSrc(CONFIG.notRequired), customerIssued: reSrc(CONFIG.customerIssued), folderAliases: reSrc(CONFIG.folderAliases), claudeOperator: CONFIG.claudeOperator },
     shareMap: S.shareMap, scanMsg: $('#stGraph').textContent });
 }
@@ -2307,6 +2334,7 @@ async function restoreSnapshot() {
     if (sn.rules.claudeOperator) CONFIG.claudeOperator = sn.rules.claudeOperator;
   }
   if (sn.shareMap) S.shareMap = sn.shareMap;
+  setFolders(sn.folders);
   S.snapshotAt = sn.savedAt;
   const t = new Date(sn.savedAt);
   $('#stGraph').className = 'st'; $('#stGraph').textContent = `📦 前回取得したデータ（${t.toLocaleDateString('ja-JP')} ${t.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）を表示中。${sn.scanMsg ? '（' + sn.scanMsg.replace(/^✓\s*/, '') + '）' : ''}`;
@@ -2360,7 +2388,8 @@ async function graphScan(years) {
   const yearFolders = top.filter(i => i.folder && CONFIG.yearFolderRe.test(i.name) && years.includes(+i.name.match(CONFIG.yearFolderRe)[1])
     && (CONFIG.receivedFolderRe.test(i.name) || /自社発行/.test(i.name)));
   if (!yearFolders.length) throw new Error(`${base} の下に対象年の経理フォルダが見つかりません`);
-  const files = []; let skipped = 0, errors = 0, listed = 0;
+  const files = [], folders = []; let skipped = 0, errors = 0, listed = 0;
+  for (const y of yearFolders) folders.push({ year: +y.name.match(CONFIG.yearFolderRe)[1], kind: CONFIG.receivedFolderRe.test(y.name) ? 'po' : 'own', customer: '', sub: '', webUrl: y.webUrl, rel: y.name });
   let queue = yearFolders.map(y => ({ url: `/drives/${D}/items/${y.id}/children?${SEL}`, ctx: { path: [base, y.name], depth: 0, received: CONFIG.receivedFolderRe.test(y.name) } }));
   while (queue.length) {
     const results = await gBatch(queue, (n, t) => $('#gsProg').textContent = `フォルダ一覧 ${listed + n}件目… ファイル ${files.length.toLocaleString()}件`);
@@ -2371,6 +2400,7 @@ async function graphScan(years) {
       for (const it of body.value) {
         const p = [...path, it.name];
         if (it.folder) {
+          if (depth <= 1) folders.push({ year: +path[1].match(CONFIG.yearFolderRe)[1], kind: received ? 'po' : 'own', customer: depth ? path[2] : it.name, sub: depth ? it.name : '', webUrl: it.webUrl, rel: p.slice(1).join('/') });
           // depth 0 の子=顧客、1 の子=サブフォルダ（ここで対象外を間引く）、2以降は入れ子（2段まで）
           if (depth === 1) {
             const want = received ? CONFIG.receivedPoSubRe.test(it.name) : !!CONFIG.folderRules.find(r => r.re.test(it.name))?.type;
@@ -2382,7 +2412,7 @@ async function graphScan(years) {
       if (body['@odata.nextLink']) queue.push({ url: body['@odata.nextLink'], ctx: req.ctx });
     }
   }
-  return { files, skipped, errors, yearFolders: yearFolders.map(y => y.name) };
+  return { files, folders, skipped, errors, yearFolders: yearFolders.map(y => y.name) };
 }
 /* 共有リンクから取ったファイルを、書類一覧（S.rawFiles）に加える。場所は「…root:/本社/2026年_経理(相手方受領)/顧客/注文書」の形 */
 function addSharedFile(it) {
@@ -2441,7 +2471,7 @@ $('#btnScan').onclick = async () => {
     $('#gsProg').textContent = '共有ログを読み込み中…'; await graphLoadSharedLogs().catch(e => console.warn(e)); rebuild();
     $('#gsProg').textContent = '書類フォルダを一覧中…';
     const scan = await graphScan(years);
-    S.rawFiles.clear();
+    S.rawFiles.clear(); setFolders(scan.folders);
     for (const { it, rel } of scan.files) {
       const p = parsePath(rel); if (!p) continue;
       S.rawFiles.set(it.id, { ...p, id: it.id, rel, webUrl: it.webUrl, file: null, modified: it.lastModifiedDateTime });
